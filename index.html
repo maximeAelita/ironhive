@@ -1550,6 +1550,62 @@ addEventListener('keydown',e=>{
 addEventListener('keyup',e=>{ const a=actionFor(e); if(a) keys[a]=false; });
 addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
 
+/* ================================================================== debug ==
+   Playtest harness for walking the whole game without dying. Gated on a ?debug
+   query string, which is the one thing the shipped build cannot have: Electron
+   loads index.html off disk with no query, so main.js can never turn this on
+   and there is nothing to strip before a Steam upload.
+
+     F1     god mode on/off        F2   warp to this stage's boss
+     F3     kill the boss outright F4   cycle weapon / power-up
+     F6     refill lives           1-5  jump to stage N (rebuilds the world)
+
+   F5/F11/F12 are left alone — browser reload, fullscreen, devtools. */
+const DBG={on:/[?&]debug\b/.test(location.search), god:false};
+const DBG_GIVE=['R','M','S','L','F','B','G','O','D']; let dbgGive=0;
+function dbgSay(s){ if(player) floatText(player.x,player.y-8,s,'#7dffa1'); }
+/* nearest ground either side of x0 — the arenas are not all flat, and a warp
+   that lands in a pit is worse than no warp */
+function dbgFloor(x0){
+  for(let d=0;d<260;d+=8){ let p=onGroundAt(x0+d); if(p) return {x:x0+d,p};
+                           p=onGroundAt(x0-d); if(p) return {x:x0-d,p}; }
+  return null;
+}
+function dbgStand(x0){
+  const f=dbgFloor(clamp(x0,0,LVL_W-30)), p=player;
+  if(f){ p.x=clamp(f.x,f.p.x+4,f.p.x+f.p.w-14); p.y=f.p.y-PH; } else p.y=GY-PH;
+  p.vx=0; p.vy=0;
+}
+function dbgRescue(){ dbgStand(cam.x+W*0.4); player.inv=Math.max(player.inv,40); }
+function dbgStage(n){
+  if(state!=='PLAY'){ resetRun(); state='PLAY'; }
+  stage=n-1; nextStage();                    /* nextStage does the ++ and rebuilds */
+}
+function dbgBoss(){
+  if(state!=='PLAY'||bossActive||!player||player.dead) return;
+  /* the camera is about to jump the rest of the level; without this every spawn
+     it skipped over fires at once and the arena fills with the whole stage */
+  for(const s of spawns) s.done=true;
+  enemies.length=0; ebullets.length=0; bullets.length=0; pickups.length=0;
+  cam.x=cam.max=LVL_W-W;                     /* where cam.lock parks it anyway */
+  dbgStand(LVL_W-W+70); player.inv=120;
+  startBoss();
+}
+addEventListener('keydown',e=>{
+  if(!DBG.on||e.repeat) return;
+  const c=codeOf(e);
+  if(c==='F1'){ DBG.god=!DBG.god; dbgSay(DBG.god?'GOD ON':'GOD OFF'); }
+  else if(c==='F2'){ dbgBoss(); }
+  else if(c==='F3'){ if(boss&&!boss.dying){ boss.dying=1; dbgSay('BOSS DOWN'); } }
+  else if(c==='F4'){ if(state==='PLAY'){ dbgGive=(dbgGive+1)%DBG_GIVE.length; grantWeapon(DBG_GIVE[dbgGive]); } }
+  else if(c==='F6'){ lives=99; dbgSay('99 LIVES'); }
+  /* digits are unbound by default, but settings.binds is user-editable — if the
+     player has claimed one for a game action, it stays a game action */
+  else if(e.key>='1'&&e.key<='5'&&!actionFor(e)){ dbgStage(+e.key); }
+  else return;
+  e.preventDefault();
+});
+
 /* ------------------------------------------------------------ player step */
 const GRAV=0.38, MAXFALL=7.2, RUNSPD=2.0, JUMPV=-7.2;
 /* airtime ~38f, apex ~68px, running jump range ~76px — gaps are 48px */
@@ -1701,6 +1757,10 @@ function shieldAbsorb(p){
 }
 function killPlayer(fell){
   const p=player; if(p.dead||p.inv>0&&!fell) return;
+  /* every death route lands here — pits, crush, flood, contact, bullets — so god
+     mode is one gate. A pit still needs putting back on the floor, or the player
+     falls past H forever and re-enters this every frame. */
+  if(DBG.god){ if(fell) dbgRescue(); return; }
   if(p.barrier>0 && !fell) return;
   /* a shot is soaked by the shield; a pit still kills outright */
   if(p.shield>0 && !fell){ shieldAbsorb(p); return; }
@@ -2930,6 +2990,8 @@ function drawHUD(g){
   g.fillStyle='rgba(230,57,70,.55)'; g.fillRect(0,11,W,1);
   drawText(g,'1UP',4,2,'#e63946',1);
   drawText(g,String(score).padStart(6,'0'),22,2,'#ffe27a',1);
+  /* loud on purpose: a debug run must never be mistaken for a real one */
+  if(DBG.on) drawText(g,DBG.god?'DBG GOD':'DBG',W-(DBG.god?7:3)*6-3,2,(frame>>3)&1?'#ff6b3d':'#ffd23f',1);
   /* lives */
   const shown=Math.min(lives,6);
   for(let i=0;i<shown;i++) blit(g,SPR.head, 92+i*9, 1, false);
